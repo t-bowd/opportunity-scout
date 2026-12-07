@@ -151,7 +151,7 @@ def main() -> int:
         return 1
 
     from momentum.execute import apply_plan
-    return apply_plan(actions)
+    return apply_plan(actions, {t: sc for t, sc in target})
 
 
 if __name__ == "__main__":

@@ -31,6 +31,10 @@ jobs:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           ALPACA_BASE_URL: ${{ secrets.ALPACA_BASE_URL }}
+          # Needed only for the ledger mirror. A Supabase outage must not stop a
+          # rebalance — momentum/store.py fails soft on every write.
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           MOMENTUM_LIVE: ${{ vars.MOMENTUM_LIVE }}
         run: |
           if [ "${{ inputs.execute }}" = "true" ]; then

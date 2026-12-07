@@ -213,7 +213,13 @@ LIVE_MAX_ENTRIES_PER_DAY = 2
 # (equity fell $2,778→$1,827 AUD, back to the true balance); because the hold kept
 # us from deploying the phantom cash, the reversal hit only idle cash, no positions.
 # Lifted 2026-08-26 once the reversal confirmed the account was clean.
-LIVE_ENTRIES_PAUSED = False
+# PAUSED 2026-12-07. The live account is handing over to the momentum strategy
+# (momentum/), which manages the whole book: it reads every broker position and
+# sells anything outside its top 5. Leaving signal entries on would have the two
+# strategies buying and selling each other's positions every month. Exits,
+# reconcile and the snapshot all keep running, so the signal book's record stays
+# complete. Set back to False only if momentum is retired.
+LIVE_ENTRIES_PAUSED = True
 
 MAX_PRICE_MOVE_PCT = 8.0
 EARNINGS_BLACKOUT_DAYS = 7
