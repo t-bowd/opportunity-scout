@@ -5,10 +5,19 @@ name: Momentum Rebalance
 # the plan without placing anything.
 on:
   schedule:
-    # 15:00 UTC on the 1st-4th. GitHub's scheduler runs hours late, so several
-    # dates are offered and the first one landing inside US market hours does the
-    # work; the rest find the book already matching the target and do nothing.
-    - cron: "0 15 1-4 * *"
+    # The US session is 14:30-21:00 UTC. GitHub's scheduler has been observed
+    # 2.5-7.5h LATE (see daily.yml), so a single 15:00 fire can easily land after
+    # the close and defer — which is how the signal book kept missing its window.
+    # Firing from 11:00 means even a 7.5h lag lands at 18:30, still in session,
+    # and an on-time 11:00 run simply defers harmlessly. Several dates and times,
+    # and the job is idempotent: once the book matches the target the extras do
+    # nothing.
+    - cron: "0 11,13,15,17 1-3 * *"
+    # ONE-OFF for the first live rebalance, 2026-12-07. Remove after it has run —
+    # left in place it would add an unwanted mid-month rebalance every December.
+    - cron: "30 14 7 12 *"
+    - cron: "0 16 7 12 *"
+    - cron: "0 18 7 12 *"
   workflow_dispatch:
     inputs:
       execute:
@@ -35,6 +44,8 @@ jobs:
           # rebalance — momentum/store.py fails soft on every write.
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          DIGEST_EMAIL: ${{ secrets.DIGEST_EMAIL }}
         run: |
           # Scheduled runs always execute. Manual runs only when the box is
           # ticked, so inspecting the plan by hand is always safe.

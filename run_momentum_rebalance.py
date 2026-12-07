@@ -135,8 +135,18 @@ def main() -> int:
         if ticker in held and ticker not in actions:
             print(f"  HOLD  {ticker:6} ${held[ticker]:,.2f}  {DRIFT_NOTE}")
 
+    def _report(executed: bool):
+        # The email IS the automation's output. Sent even when nothing changed,
+        # because "no changes this month" is the report for a book nobody checks.
+        try:
+            from paper_trader.notify import notify_rebalance
+            notify_rebalance(target, actions, equity, executed)
+        except Exception as e:
+            print(f"[momentum] report email failed (soft): {e}")
+
     if not args.execute:
         print("\n[momentum] DRY RUN — no orders placed. Pass --execute to trade.")
+        _report(executed=False)
         return 0
     if state is None:
         print("\n[momentum] --execute given but the broker is not configured. "
@@ -144,7 +154,10 @@ def main() -> int:
         return 1
 
     from momentum.execute import apply_plan
-    return apply_plan(actions, {t: sc for t, sc in target})
+    rc = apply_plan(actions, {t: sc for t, sc in target})
+    if rc != 2:                      # 2 = market closed, nothing attempted
+        _report(executed=True)
+    return rc
 
 
 if __name__ == "__main__":

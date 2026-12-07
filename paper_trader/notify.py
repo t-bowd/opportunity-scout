@@ -61,3 +61,49 @@ def notify_closed(ticker, exit_reason, pnl_aud, pnl_pct, days_held):
   &nbsp;·&nbsp; held {days_held} days</p>
 <p style='font-size:11px;color:#999'>Paper trade. Not financial advice.</p>
 """)
+
+
+def notify_rebalance(target, actions, equity_usd, executed: bool, holdings=None):
+    """The monthly momentum report — the one email that replaces watching it.
+
+    Sent on every rebalance, executed or not, because "nothing changed this
+    month" is itself the report when the whole point is a book nobody has to
+    check. A dry run says so in the subject so it can never be mistaken for a
+    trade that happened.
+    """
+    rank_rows = "".join(
+        f"<tr><td style='padding:3px 10px 3px 0'>{i}.</td>"
+        f"<td style='padding:3px 14px 3px 0'><b>{t}</b></td>"
+        f"<td style='padding:3px 0;color:#2a7a2a'>{s * 100:+.0f}%</td></tr>"
+        for i, (t, s) in enumerate(target, 1))
+
+    def _rows(kind, color):
+        items = [(t, a) for t, a in sorted(actions.items()) if a["action"] == kind]
+        if not items:
+            return ""
+        cells = "".join(
+            f"<tr><td style='padding:2px 14px 2px 0'><b>{t}</b></td>"
+            f"<td style='padding:2px 0;color:#666'>${a['usd']:,.2f}</td></tr>"
+            for t, a in items)
+        return (f"<p style='margin:14px 0 4px;font-weight:600;color:{color}'>"
+                f"{kind.upper()} ({len(items)})</p><table>{cells}</table>")
+
+    changes = _rows("buy", "#2a7a2a") + _rows("trim", "#b8860b") + _rows("sell", "#cc3333")
+    if not changes:
+        changes = ("<p style='margin:14px 0;color:#666'>No changes — the book "
+                   "already matches the target.</p>")
+
+    tag = "" if executed else "[DRY RUN] "
+    n = sum(1 for a in actions.values() if a["action"] in ("buy", "sell", "trim"))
+    _send(f"{tag}📊 Momentum rebalance — {n} change(s), ${equity_usd:,.0f}", f"""
+<h2 style='margin:0 0 2px'>{tag}Monthly momentum rebalance</h2>
+<p style='color:#666;font-size:13px;margin:0 0 16px'>
+  Account ${equity_usd:,.2f} &nbsp;·&nbsp; top 5 by 12-month momentum,
+  max 3 per sector, no stops</p>
+<p style='margin:0 0 4px;font-weight:600'>TARGET</p>
+<table>{rank_rows}</table>
+{changes}
+<p style='font-size:11px;color:#999;margin-top:18px'>
+  Automated monthly rebalance. Next run: the 1st of next month.
+  Not financial advice.</p>
+""")
