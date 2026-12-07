@@ -1,0 +1,158 @@
+"""
+The monthly momentum rebalance.
+
+    python run_momentum_rebalance.py              # DRY RUN — prints the plan
+    python run_momentum_rebalance.py --execute    # places the orders
+
+Execution is OFF by default and stays off until --execute is passed AND
+MOMENTUM_LIVE=1 is set in the environment. Two independent switches, because a
+single flag is one typo away from trading the account, and this strategy sells
+positions outright.
+
+WHAT IT DOES, ONCE A MONTH
+  1. pull daily closes for the universe
+  2. rank by 12-1 momentum, take the top 5, at most 3 from a sector
+  3. compare against what the broker actually holds
+  4. sell what fell out, buy what came in, leave the rest alone
+
+There is no stop loss, no profit target and no time limit, and that is the
+tested design rather than an omission — see momentum/rank.py.
+
+WHY FRACTIONAL SHARES ARE FINE HERE
+We banned fractional orders in September because Alpaca forces them to DAY
+time-in-force and will not accept a resting stop against them, which broke the
+signal book's whole exit architecture. This strategy rests nothing at the broker:
+it holds for a month and rebalances with market orders inside the session. The
+objection does not apply, and fractional is what makes a 5-name portfolio
+possible on a four-figure account — at $219 a slot, 8 of the current top 10 are
+unbuyable whole.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+from dotenv import load_dotenv
+
+load_dotenv(".env.local")
+
+from momentum import rank as mrank
+from momentum.universe import UNIVERSE, sector_of
+
+MIN_ORDER_USD = 1.00          # Alpaca's floor for a notional order
+DRIFT_NOTE = "left alone (within the 25% band)"
+
+
+def _closes(symbol: str) -> tuple[str, list[float]]:
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+           f"?interval=1d&range=2y")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "OpportunityScout"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            res = json.load(r)["chart"]["result"][0]
+        return symbol, [c for c in res["indicators"]["quote"][0]["close"] if c]
+    except Exception:
+        return symbol, []
+
+
+def load_prices() -> dict[str, list[float]]:
+    out = {}
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        for sym, closes in ex.map(_closes, UNIVERSE):
+            if closes:
+                out[sym] = closes
+    return out
+
+
+def broker_state():
+    """(equity_usd, {ticker: market_value}) or None when the broker is off."""
+    from broker import alpaca
+    cli = alpaca.client()
+    if cli is None:
+        return None
+    acct = cli.get_account()
+    positions = cli.get_positions()
+    held = {p["symbol"]: float(p["market_value"]) for p in positions}
+    return float(acct["portfolio_value"]), held
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--execute", action="store_true",
+                    help="place orders (also needs MOMENTUM_LIVE=1)")
+    ap.add_argument("--equity", type=float,
+                    help="pretend equity for a dry run with no broker configured")
+    args = ap.parse_args()
+
+    print(f"=== Momentum rebalance — {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC ===")
+    print(f"rules: top {mrank.TOP}, max {mrank.SECTOR_CAP}/sector, "
+          f"{mrank.LOOKBACK}d lookback skipping {mrank.SKIP}d, no stops\n")
+
+    prices = load_prices()
+    print(f"[momentum] {len(prices)}/{len(UNIVERSE)} tickers priced")
+    target = mrank.select(prices)
+    if not target:
+        print("[momentum] nothing scoreable — aborting, no orders")
+        return 1
+
+    print(f"\n[momentum] target portfolio:")
+    for i, (t, s) in enumerate(target, 1):
+        print(f"  {i}. {t:6} {s * 100:+7.1f}%  [{sector_of(t)}]")
+
+    runner_up = [r for r in mrank.rank(prices)[:12]
+                 if r[0] not in {t for t, _ in target}][:3]
+    if runner_up:
+        print("  next in line: " + ", ".join(
+            f"{t} ({s * 100:+.0f}%)" for t, s in runner_up))
+
+    state = broker_state()
+    if state is None:
+        if args.equity is None:
+            print("\n[momentum] broker disabled and no --equity given; "
+                  "ranking only, no plan.")
+            return 0
+        equity, held = args.equity, {}
+        print(f"\n[momentum] no broker — planning against a pretend "
+              f"${equity:,.2f} and an empty book")
+    else:
+        equity, held = state
+        print(f"\n[momentum] broker equity ${equity:,.2f}, "
+              f"{len(held)} position(s) held")
+
+    actions = mrank.plan([t for t, _ in target], held, equity)
+    slot = equity / len(target)
+    print(f"\n[momentum] plan (${slot:,.2f} a slot):")
+    if not actions:
+        print("  nothing to do — the book already matches the target")
+    for ticker, a in sorted(actions.items(), key=lambda kv: kv[1]["action"]):
+        if a["usd"] < MIN_ORDER_USD:
+            continue
+        print(f"  {a['action'].upper():5} {ticker:6} ${a['usd']:,.2f}")
+    for ticker, _ in target:
+        if ticker in held and ticker not in actions:
+            print(f"  HOLD  {ticker:6} ${held[ticker]:,.2f}  {DRIFT_NOTE}")
+
+    if not args.execute:
+        print("\n[momentum] DRY RUN — no orders placed. "
+              "Pass --execute with MOMENTUM_LIVE=1 to trade.")
+        return 0
+    if os.environ.get("MOMENTUM_LIVE") != "1":
+        print("\n[momentum] --execute given but MOMENTUM_LIVE is not 1. "
+              "Refusing to trade.")
+        return 1
+    if state is None:
+        print("\n[momentum] --execute given but the broker is not configured. "
+              "Refusing to trade.")
+        return 1
+
+    from momentum.execute import apply_plan
+    return apply_plan(actions)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

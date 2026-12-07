@@ -1,0 +1,40 @@
+name: Momentum Rebalance
+
+# Monthly, in-session. Dry run by default: it prints the plan and places nothing
+# unless the repo variable MOMENTUM_LIVE is set to 1. Two switches, because this
+# strategy SELLS positions outright and one flag is a typo away from trading.
+on:
+  schedule:
+    # 15:00 UTC on the 1st-4th. GitHub's scheduler runs hours late, so several
+    # dates are offered and the first one landing inside US market hours does the
+    # work; the rest find the book already matching the target and do nothing.
+    - cron: "0 15 1-4 * *"
+  workflow_dispatch:
+    inputs:
+      execute:
+        description: "Place orders (otherwise dry run)"
+        type: boolean
+        default: false
+
+jobs:
+  rebalance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Rebalance
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_BASE_URL: ${{ secrets.ALPACA_BASE_URL }}
+          MOMENTUM_LIVE: ${{ vars.MOMENTUM_LIVE }}
+        run: |
+          if [ "${{ inputs.execute }}" = "true" ]; then
+            python run_momentum_rebalance.py --execute
+          else
+            python run_momentum_rebalance.py
+          fi

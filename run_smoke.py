@@ -735,6 +735,88 @@ def _check_bench_leg_aud():
         assert bl(*args) is None, args
 check("graduation review benchmark leg carries the FX move", _check_bench_leg_aud)
 
+# --- 9. Momentum strategy: the ranking rule and the rebalance plan --------------
+
+from momentum import rank as mrank
+from momentum.universe import UNIVERSE as M_UNIVERSE, unmapped, sector_of
+
+def _series(total_return, pad=10):
+    """A price path whose 12-1 momentum is EXACTLY `total_return`.
+
+    Built by position, not by ramping the whole array: the score reads
+    closes[-LOOKBACK-1] and closes[-SKIP-1], so the ramp has to start and end on
+    those two indices. A ramp across the full array spans a longer window than
+    the score measures and lands ~0.41 for an intended 0.50 — which is what the
+    first version of this fixture did.
+    """
+    n = mrank.LOOKBACK + mrank.SKIP + 1 + pad
+    start, end = n - mrank.LOOKBACK - 1, n - mrank.SKIP - 1
+    peak = 100.0 * (1 + total_return)
+    out = [100.0] * n
+    for i in range(start, end + 1):
+        out[i] = 100.0 + (peak - 100.0) * (i - start) / (end - start)
+    for i in range(end + 1, n):
+        out[i] = peak
+    return out
+
+def _check_momentum_score():
+    assert abs(mrank.score(_series(0.50)) - 0.50) < 1e-6
+    assert abs(mrank.score(_series(-0.30)) + 0.30) < 1e-6
+    # Thin history must be None, NOT 0.0 — a zero outranks every real decliner,
+    # which is how a three-week-old listing lands in a 12-month momentum book.
+    assert mrank.score([100.0] * 50) is None
+    assert mrank.score([]) is None
+    # The last month is EXCLUDED: a spike inside the skip window must not score.
+    spiked = _series(0.10)[:-mrank.SKIP] + [999.0] * mrank.SKIP
+    assert abs(mrank.score(spiked) - 0.10) < 1e-6, "skip window leaked into the score"
+check("momentum.score is 12-1 and ignores the skip window", _check_momentum_score)
+
+def _check_momentum_select():
+    # Six tech names ahead of everything: the cap must stop the portfolio being
+    # one sector wearing five tickers (the real Dec-2026 ranking did exactly this).
+    prices = {t: _series(0.90 - i * 0.01)
+              for i, t in enumerate(["MU", "DELL", "STX", "WDC", "HPE", "NTAP"])}
+    prices.update({t: _series(0.20 - i * 0.01)
+                   for i, t in enumerate(["JPM", "XOM", "JNJ"])})
+    picked = [t for t, _ in mrank.select(prices)]
+    assert len(picked) == mrank.TOP, picked
+    assert sum(1 for t in picked if sector_of(t) == "tech") == mrank.SECTOR_CAP, picked
+    # The blocked slot passes DOWN the list; it is not lost.
+    assert "JPM" in picked and "XOM" in picked, picked
+    # Order is strictly by momentum within what the cap allows.
+    assert picked[:3] == ["MU", "DELL", "STX"], picked
+    # Without a cap the same input gives pure ranking — proving the cap, not the
+    # ordering, is what produced the mix above.
+    uncapped = [t for t, _ in mrank.select(prices, sector_cap=None)]
+    assert uncapped == ["MU", "DELL", "STX", "WDC", "HPE"], uncapped
+check("momentum.select honours the sector cap and passes the slot down",
+      _check_momentum_select)
+
+def _check_momentum_plan():
+    eq = 1000.0
+    target = ["A", "B", "C", "D", "E"]
+    p = mrank.plan(target, {}, eq)
+    assert len(p) == 5 and all(v["action"] == "buy" for v in p.values())
+    assert all(abs(v["usd"] - 200.0) < 1e-9 for v in p.values()), p
+    # A name that fell out is sold in full; one already the right size is left.
+    p = mrank.plan(target, {"A": 200.0, "Z": 150.0}, eq)
+    assert p["Z"] == {"action": "sell", "usd": 150.0}, p
+    assert "A" not in p, "a correctly-sized holding must not be churned"
+    # Drift inside the band is ignored; beyond it is corrected.
+    assert "A" not in mrank.plan(target, {"A": 230.0}, eq)      # +15%, inside
+    assert mrank.plan(target, {"A": 300.0}, eq)["A"]["action"] == "trim"
+    assert mrank.plan(target, {"A": 100.0}, eq)["A"]["action"] == "buy"
+    # No target at all -> liquidate, never hold by accident.
+    assert mrank.plan([], {"A": 50.0}, eq) == {"A": {"action": "sell", "usd": 50.0}}
+check("momentum.plan rebalances without churning what already fits",
+      _check_momentum_plan)
+
+def _check_momentum_universe():
+    assert len(M_UNIVERSE) == len(set(M_UNIVERSE)), "duplicate tickers in universe"
+    # Every name must map to a sector, or the cap silently stops protecting it.
+    assert unmapped() == [], f"unmapped tickers: {unmapped()}"
+check("momentum universe is unique and fully sector-mapped", _check_momentum_universe)
+
 if failures:
     print(f"\nSMOKE FAILED — {len(failures)} issue(s)")
     raise SystemExit(1)
