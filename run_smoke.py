@@ -817,6 +817,92 @@ def _check_momentum_universe():
     assert unmapped() == [], f"unmapped tickers: {unmapped()}"
 check("momentum universe is unique and fully sector-mapped", _check_momentum_universe)
 
+# --- 9b. Momentum execution: resting stops must not block the handover --------
+# The first live rebalance (2026-12-07) failed 9 of 10 sells because every
+# signal-book position had a resting stop-loss reserving its whole quantity, so
+# Alpaca refused the liquidation with 403 "insufficient qty available".
+from broker import alpaca as m_alpaca
+from momentum import execute as mexec
+
+class _FakeCli:
+    """Mimics the hold: DELETE 403s until the resting order is cancelled."""
+    def __init__(self, open_orders=None, power=1000.0, release_after=1):
+        self.open_orders = list(open_orders or [])
+        self.cancelled, self.orders, self.listed = [], [], 0
+        self.power, self.release_after = power, release_after
+        self.deletes = 0
+    def list_open_orders(self, symbol=None, limit=500):
+        self.listed += 1
+        return [o for o in self.open_orders if o["symbol"] == symbol]
+    def cancel_order(self, oid):
+        self.cancelled.append(oid)
+        self.open_orders = [o for o in self.open_orders if o["id"] != oid]
+    def get_account(self):
+        return {"buying_power": str(self.power)}
+    def get_order(self, oid):
+        return {"status": "filled", "filled_qty": "1", "filled_avg_price": "10"}
+    def _request(self, method, path, **kw):
+        if method == "DELETE" and path.startswith("/v2/positions/"):
+            self.deletes += 1
+            sym = path.rsplit("/", 1)[1]
+            held = [o for o in self.open_orders if o["symbol"] == sym]
+            if held or self.deletes < self.release_after:
+                raise m_alpaca.BrokerError(
+                    'DELETE -> 403: {"code":40310000,"available":"0",'
+                    '"message":"insufficient qty available for order"}')
+            return {"id": "sell-1"}
+        if method == "POST" and path == "/v2/orders":
+            self.orders.append(kw.get("json", {}))
+            return {"id": f"buy-{len(self.orders)}"}
+        raise AssertionError(f"unexpected {method} {path}")
+
+def _check_close_cancels_resting_stop():
+    cli = _FakeCli(open_orders=[{"id": "stop-1", "symbol": "BBT"}])
+    mexec._CLOSE_SLEEP = 0                      # no real waiting in the smoke
+    o = mexec._close(cli, "BBT")
+    assert cli.cancelled == ["stop-1"], f"stop not cancelled: {cli.cancelled}"
+    assert o and o["status"] == "filled", "position not closed after the cancel"
+check("momentum._close cancels the resting stop that holds the shares",
+      _check_close_cancels_resting_stop)
+
+def _check_close_retries_async_release():
+    # No order listed, but the hold lingers one beat — the broker frees it late.
+    cli = _FakeCli(open_orders=[], release_after=3)
+    mexec._CLOSE_SLEEP = 0
+    assert mexec._close(cli, "GRNT"), "gave up before the async hold cleared"
+    assert cli.deletes == 3, f"wrong retry count: {cli.deletes}"
+    # A non-hold failure must NOT burn the retries.
+    class _Hard(_FakeCli):
+        def _request(self, method, path, **kw):
+            raise m_alpaca.BrokerError("DELETE -> 500: boom")
+    hard = _Hard()
+    assert mexec._close(hard, "X") is None
+check("momentum._close retries a lingering hold, not a hard error",
+      _check_close_retries_async_release)
+
+def _check_buys_scale_to_buying_power():
+    # Planned 5 x $212 = $1,060 against $400 of cash: every buy must shrink,
+    # not the first two fill and the rest get rejected.
+    actions = {t: {"action": "buy", "usd": 212.0}
+               for t in ("MU", "DELL", "HPE", "MPC", "VLO")}
+    cli = _FakeCli(power=400.0)
+    mexec._FILL_SLEEP = 0
+    import momentum.store as mstore
+    orig = mstore.record_entry
+    mstore.record_entry = lambda *a, **k: None
+    try:
+        mexec._apply_buys(cli, actions, {}, 0.0)
+    finally:
+        mstore.record_entry = orig
+    spent = sum(float(o["notional"]) for o in cli.orders)
+    assert len(cli.orders) == 5, f"not every name bought: {len(cli.orders)}"
+    assert spent <= 400.0, f"spent ${spent} of $400 buying power"
+    assert spent > 390.0, f"left too much on the table: ${spent}"
+    sizes = {o["notional"] for o in cli.orders}
+    assert len(sizes) == 1, f"buys not equal-weight: {sizes}"
+check("momentum buys scale to real buying power, equal-weight",
+      _check_buys_scale_to_buying_power)
+
 if failures:
     print(f"\nSMOKE FAILED — {len(failures)} issue(s)")
     raise SystemExit(1)

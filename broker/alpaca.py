@@ -133,6 +133,19 @@ class AlpacaClient:
     def get_order(self, order_id: str) -> dict:
         return self._request("GET", f"/v2/orders/{order_id}")
 
+    def list_open_orders(self, symbol: str | None = None,
+                         limit: int = 500) -> list[dict]:
+        """Orders still working at the broker, optionally for one symbol.
+
+        Needed before liquidating: a resting stop-loss order RESERVES the shares
+        it protects, so Alpaca reports available=0 / held_for_orders=<qty> and
+        refuses to close the position until the order is cancelled.
+        """
+        params: dict = {"status": "open", "limit": limit, "direction": "desc"}
+        if symbol:
+            params["symbols"] = symbol
+        return self._request("GET", "/v2/orders", params=params) or []
+
     def list_closed_orders(self, after_iso: str, limit: int = 500) -> list[dict]:
         """Closed orders after an RFC3339 timestamp, oldest first."""
         return self._request("GET", "/v2/orders", params={
