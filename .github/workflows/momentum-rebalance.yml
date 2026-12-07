@@ -12,12 +12,14 @@ on:
     # and an on-time 11:00 run simply defers harmlessly. Several dates and times,
     # and the job is idempotent: once the book matches the target the extras do
     # nothing.
+    #
+    # Do NOT trust the schedule alone to have fired. On 2026-12-07 GitHub
+    # Actions was in a major outage and all three of the one-off crons for the
+    # first live rebalance were dropped silently — no run, no failure, nothing
+    # to notice. The monthly window is three days wide at four times a day for
+    # exactly that reason, but if a month ever passes with no rebalance email,
+    # dispatch it by hand with execute=true.
     - cron: "0 11,13,15,17 1-3 * *"
-    # ONE-OFF for the first live rebalance, 2026-12-07. Remove after it has run —
-    # left in place it would add an unwanted mid-month rebalance every December.
-    - cron: "30 14 7 12 *"
-    - cron: "0 16 7 12 *"
-    - cron: "0 18 7 12 *"
   workflow_dispatch:
     inputs:
       execute:
