@@ -27,12 +27,18 @@ ALTER TABLE paper_positions
 -- 4. Momentum exits are neither a stop nor a time limit — a name simply fell out
 --    of the top 5. 'closed_rank' records that honestly rather than mislabelling it
 --    as something the exit analysis would then misread.
+--
+--    MUST carry 'closed_trail' through. Migration 003 added it for trailing-stop
+--    closes and the table holds such rows; the first version of this migration
+--    rebuilt the list from 002 and dropped it, which Postgres correctly refused
+--    with "check constraint ... is violated by some row". When replacing a CHECK,
+--    start from the CURRENT constraint, not from the table's original definition.
 ALTER TABLE paper_positions
   DROP CONSTRAINT IF EXISTS paper_positions_status_check;
 ALTER TABLE paper_positions
   ADD CONSTRAINT paper_positions_status_check
-  CHECK (status IN ('open', 'closed_time', 'closed_stop', 'closed_manual',
-                    'closed_rank'));
+  CHECK (status IN ('open', 'closed_time', 'closed_stop', 'closed_trail',
+                    'closed_manual', 'closed_rank'));
 
 CREATE INDEX IF NOT EXISTS idx_paper_positions_strategy
   ON paper_positions (strategy, status);

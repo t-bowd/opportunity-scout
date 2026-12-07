@@ -1,8 +1,8 @@
 name: Momentum Rebalance
 
-# Monthly, in-session. Dry run by default: it prints the plan and places nothing
-# unless the repo variable MOMENTUM_LIVE is set to 1. Two switches, because this
-# strategy SELLS positions outright and one flag is a typo away from trading.
+# Monthly, in-session, and it TRADES. The scheduled run rebalances the live
+# account by itself; a manual dispatch defaults to a dry run so you can look at
+# the plan without placing anything.
 on:
   schedule:
     # 15:00 UTC on the 1st-4th. GitHub's scheduler runs hours late, so several
@@ -35,9 +35,10 @@ jobs:
           # rebalance — momentum/store.py fails soft on every write.
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          MOMENTUM_LIVE: ${{ vars.MOMENTUM_LIVE }}
         run: |
-          if [ "${{ inputs.execute }}" = "true" ]; then
+          # Scheduled runs always execute. Manual runs only when the box is
+          # ticked, so inspecting the plan by hand is always safe.
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.execute }}" = "true" ]; then
             python run_momentum_rebalance.py --execute
           else
             python run_momentum_rebalance.py

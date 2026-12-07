@@ -4,10 +4,10 @@ The monthly momentum rebalance.
     python run_momentum_rebalance.py              # DRY RUN — prints the plan
     python run_momentum_rebalance.py --execute    # places the orders
 
-Execution is OFF by default and stays off until --execute is passed AND
-MOMENTUM_LIVE=1 is set in the environment. Two independent switches, because a
-single flag is one typo away from trading the account, and this strategy sells
-positions outright.
+Execution is OFF unless --execute is passed. The MONTHLY WORKFLOW passes it, so
+the scheduled run trades by itself — that is the point of automating it. A manual
+dispatch defaults to a dry run, so poking the job by hand to see the plan can
+never place an order by accident.
 
 WHAT IT DOES, ONCE A MONTH
   1. pull daily closes for the universe
@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -83,8 +82,7 @@ def broker_state():
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--execute", action="store_true",
-                    help="place orders (also needs MOMENTUM_LIVE=1)")
+    ap.add_argument("--execute", action="store_true", help="place orders")
     ap.add_argument("--equity", type=float,
                     help="pretend equity for a dry run with no broker configured")
     args = ap.parse_args()
@@ -138,13 +136,8 @@ def main() -> int:
             print(f"  HOLD  {ticker:6} ${held[ticker]:,.2f}  {DRIFT_NOTE}")
 
     if not args.execute:
-        print("\n[momentum] DRY RUN — no orders placed. "
-              "Pass --execute with MOMENTUM_LIVE=1 to trade.")
+        print("\n[momentum] DRY RUN — no orders placed. Pass --execute to trade.")
         return 0
-    if os.environ.get("MOMENTUM_LIVE") != "1":
-        print("\n[momentum] --execute given but MOMENTUM_LIVE is not 1. "
-              "Refusing to trade.")
-        return 1
     if state is None:
         print("\n[momentum] --execute given but the broker is not configured. "
               "Refusing to trade.")
