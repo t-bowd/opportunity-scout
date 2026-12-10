@@ -903,6 +903,130 @@ def _check_buys_scale_to_buying_power():
 check("momentum buys scale to real buying power, equal-weight",
       _check_buys_scale_to_buying_power)
 
+# --- 10. Crypto trend: the decision rule, the band, and the capital cap -------
+from btctrend import signal as bsig
+from btctrend import execute as bexec
+
+
+def _ramp(n, start, end):
+    """n closes rising (or falling) linearly from start to end."""
+    return [start + (end - start) * i / (n - 1) for i in range(n)]
+
+
+def _check_trend_band():
+    # Flat series: price sits ON the average, so the band must suppress ALL
+    # trades in both directions. This is the Feb-2025 whipsaw case.
+    flat = [100.0] * 150
+    assert bsig.decide(flat, holding=False) == "hold", "bought inside the band"
+    assert bsig.decide(flat, holding=True) == "hold", "sold inside the band"
+
+    # Just inside the band either way — still nothing.
+    assert bsig.decide(flat[:-1] + [102.9], holding=False) == "hold"
+    assert bsig.decide(flat[:-1] + [97.1], holding=True) == "hold"
+    # Just outside — now it acts.
+    assert bsig.decide(flat[:-1] + [103.5], holding=False) == "buy"
+    assert bsig.decide(flat[:-1] + [96.5], holding=True) == "sell"
+check("btctrend band suppresses trades at the average, acts outside it",
+      _check_trend_band)
+
+
+def _check_trend_asymmetry():
+    """Above the band while already holding is a HOLD, not a second buy; below
+    while already out is a HOLD, not a second sell. A duplicate order here would
+    double the position or sell what we do not have."""
+    flat = [100.0] * 150
+    assert bsig.decide(flat[:-1] + [120.0], holding=True) == "hold"
+    assert bsig.decide(flat[:-1] + [80.0], holding=False) == "hold"
+check("btctrend never re-buys what it holds or re-sells what it does not",
+      _check_trend_asymmetry)
+
+
+def _check_trend_warmup():
+    # Short history must NOT be read as "below the average, sell" — a cold start
+    # with no opinion has to leave the position exactly as it is.
+    for n in (0, 1, 50, bsig.MA_DAYS - 1):
+        short = [100.0] * n
+        assert bsig.decide(short, holding=True) == "hold", f"sold on {n} closes"
+        assert bsig.decide(short, holding=False) == "hold", f"bought on {n} closes"
+        assert bsig.average(short) is None
+    assert bsig.average([100.0] * bsig.MA_DAYS) == 100.0
+    assert not bsig.describe([100.0] * 10, False)["ready"]
+check("btctrend has no opinion until the window is full", _check_trend_warmup)
+
+
+def _check_trend_uses_window_not_whole_series():
+    # A long-dead crash far outside the 100-day window must not drag the average.
+    # 200 closes: first 100 at 10, last 100 at 100. The average of the WINDOW is
+    # 100, so a last close of 100 is inside the band -> hold. If the code averaged
+    # the whole series (55) it would read +82% and buy.
+    series = [10.0] * 100 + [100.0] * 100
+    assert bsig.average(series) == 100.0, "average leaked outside its window"
+    assert bsig.decide(series, holding=False) == "hold"
+check("btctrend averages only its lookback window",
+      _check_trend_uses_window_not_whole_series)
+
+
+def _check_trend_trending_series():
+    rising = _ramp(150, 50.0, 150.0)
+    assert bsig.decide(rising, holding=False) == "buy", "missed an uptrend"
+    falling = _ramp(150, 150.0, 50.0)
+    assert bsig.decide(falling, holding=True) == "sell", "rode a downtrend"
+    d = bsig.describe(rising, False)
+    assert d["ready"] and d["pct_vs_avg"] > 0 and d["to_buy_pct"] is not None
+    assert d["to_sell_pct"] is None, "reported a sell distance while in cash"
+check("btctrend follows a real trend in both directions",
+      _check_trend_trending_series)
+
+
+def _check_trend_budget_cap():
+    import os as _os
+    prior = _os.environ.pop("BTCTREND_MAX_AUD", None)
+    try:
+        # No cap: one slot of the cash, less the 0.5% headroom.
+        assert abs(bexec.budget_aud(1000.0, 1) - 995.0) < 0.01
+        assert abs(bexec.budget_aud(1000.0, 2) - 497.5) < 0.01
+        # The cap BINDS, and binds below the cash.
+        _os.environ["BTCTREND_MAX_AUD"] = "200"
+        assert abs(bexec.budget_aud(1000.0, 1) - 199.0) < 0.01
+        # Cash below the cap still wins — never spend money we do not have.
+        assert abs(bexec.budget_aud(50.0, 1) - 49.75) < 0.01
+        # A malformed cap must FAIL CLOSED. Ignoring it would uncap the account.
+        _os.environ["BTCTREND_MAX_AUD"] = "two hundred"
+        assert bexec.budget_aud(1000.0, 1) == 0.0, "garbage cap did not fail closed"
+        # Never negative, never divide by zero.
+        _os.environ.pop("BTCTREND_MAX_AUD")
+        assert bexec.budget_aud(-5.0, 1) == 0.0
+        assert bexec.budget_aud(100.0, 0) > 0
+    finally:
+        _os.environ.pop("BTCTREND_MAX_AUD", None)
+        if prior is not None:
+            _os.environ["BTCTREND_MAX_AUD"] = prior
+check("btctrend capital cap binds, fails closed on garbage", _check_trend_budget_cap)
+
+
+def _check_momentum_ignores_foreign_holdings():
+    """The separation guarantee: momentum must not size its slots off, or plan a
+    sell for, a position it could never have bought. Without this, any second
+    strategy sharing the broker account gets liquidated on the 1st of the month."""
+    from momentum.universe import UNIVERSE as MU
+    mine = MU[0]
+    actions = mrank.plan([mine], {mine: 100.0}, 100.0)
+    assert not any(a["action"] == "sell" for a in actions.values())
+    # A foreign symbol reaching plan() WOULD be sold — which is precisely why it
+    # has to be filtered upstream, in broker_state.
+    leaked = mrank.plan([mine], {mine: 100.0, "BTCUSD": 500.0}, 100.0)
+    assert leaked.get("BTCUSD", {}).get("action") == "sell", (
+        "plan() no longer sells unknown holdings — the broker_state filter is "
+        "now the ONLY thing protecting another strategy; re-check it")
+    import inspect
+    import run_momentum_rebalance as rmr
+    src = inspect.getsource(rmr.broker_state)
+    assert "universe" in src and "foreign" in src, (
+        "broker_state stopped filtering foreign holdings")
+    assert "equity -=" in src, "broker_state stopped excluding foreign value from equity"
+check("momentum leaves other strategies' positions alone",
+      _check_momentum_ignores_foreign_holdings)
+
 if failures:
     print(f"\nSMOKE FAILED — {len(failures)} issue(s)")
     raise SystemExit(1)

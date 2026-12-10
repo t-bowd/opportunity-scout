@@ -69,15 +69,38 @@ def load_prices() -> dict[str, list[float]]:
 
 
 def broker_state():
-    """(equity_usd, {ticker: market_value}) or None when the broker is off."""
+    """(equity_usd, {ticker: market_value}) or None when the broker is off.
+
+    ONLY returns holdings that are in the momentum universe. The plan sells
+    everything held that is not in its target, so an unfiltered position list
+    makes this job the owner of every asset in the account — and that is how a
+    second strategy sharing the broker would get silently liquidated on the 1st
+    of the month. Momentum may sell only what momentum could have bought.
+
+    Anything excluded is printed rather than passed over in silence, because the
+    other failure mode is just as bad: a name that genuinely belongs to this
+    book getting dropped from the universe and quietly stranded.
+    """
     from broker import alpaca
     cli = alpaca.client()
     if cli is None:
         return None
     acct = cli.get_account()
     positions = cli.get_positions()
-    held = {p["symbol"]: float(p["market_value"]) for p in positions}
-    return float(acct["portfolio_value"]), held
+    universe = set(UNIVERSE)
+    held, foreign = {}, {}
+    for p in positions:
+        sym = p["symbol"]
+        (held if sym in universe else foreign)[sym] = float(p["market_value"])
+    equity = float(acct["portfolio_value"])
+    if foreign:
+        # Their value is in portfolio_value too, so leaving it in would size the
+        # slots off capital this strategy does not own and over-commit the buys.
+        equity -= sum(foreign.values())
+        print("[momentum] not mine, leaving alone: " + ", ".join(
+            f"{s} (${v:,.2f})" for s, v in sorted(foreign.items())))
+        print(f"[momentum] sizing against ${equity:,.2f}, excluding those")
+    return equity, held
 
 
 def main() -> int:

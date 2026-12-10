@@ -1,0 +1,66 @@
+name: Crypto Trend
+
+# Daily, and it TRADES — but only if SWYFTX_LIVE is set to 1 in the repo
+# secrets. Without that the run talks to Swyftx's demo API and places nothing
+# real, which is where this should stay until a demo order has round tripped.
+#
+# SEPARATE FROM momentum-rebalance.yml ON PURPOSE: different broker, different
+# capital, different schedule, different ledger tag. Neither workflow can affect
+# the other's positions.
+on:
+  schedule:
+    # Crypto never closes, which is the one genuine operational advantage this
+    # strategy has over the equity books: there is no 14:30-21:00 window to miss,
+    # so GitHub's 2.5-7.5h scheduler lag cannot push a run past a close. A single
+    # daily fire is therefore enough — if it lands late it still trades.
+    #
+    # 01:00 UTC is chosen so the bar the decision reads is yesterday's completed
+    # UTC daily close, which is exactly what the backtest used.
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+    inputs:
+      execute:
+        description: "Place orders (otherwise dry run)"
+        type: boolean
+        default: false
+      probe:
+        description: "Read order history to confirm the Swyftx orderType codes"
+        type: boolean
+        default: false
+
+concurrency:
+  # Two overlapping runs could both see 'in cash' and both buy.
+  group: btc-trend
+  cancel-in-progress: false
+
+jobs:
+  trend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Crypto trend check
+        env:
+          SWYFTX_API_KEY: ${{ secrets.SWYFTX_API_KEY }}
+          SWYFTX_LIVE: ${{ secrets.SWYFTX_LIVE }}
+          SWYFTX_PRIMARY: ${{ vars.SWYFTX_PRIMARY }}
+          BTCTREND_ASSETS: ${{ vars.BTCTREND_ASSETS }}
+          BTCTREND_MAX_AUD: ${{ vars.BTCTREND_MAX_AUD }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          DIGEST_EMAIL: ${{ secrets.DIGEST_EMAIL }}
+        run: |
+          # A scheduled run executes; a manual dispatch is a dry run unless the
+          # box is ticked, so poking the job by hand can never place an order.
+          if [ "${{ inputs.probe }}" = "true" ]; then
+            python run_btc_trend.py --probe
+          elif [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.execute }}" = "true" ]; then
+            python run_btc_trend.py --execute
+          else
+            python run_btc_trend.py
+          fi

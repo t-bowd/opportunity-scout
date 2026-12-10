@@ -107,3 +107,45 @@ def notify_rebalance(target, actions, equity_usd, executed: bool, holdings=None)
   Automated monthly rebalance. Next run: the 1st of next month.
   Not financial advice.</p>
 """)
+
+
+def notify_btc_trend(rows, executed: bool, live: bool, acted: bool):
+    """The crypto trend report.
+
+    `rows` is one dict per asset from btctrend.signal.describe(), plus the
+    holding and what we did about it.
+
+    Sent EVERY run, including the ~360 days a year when nothing happens, because
+    the whole value of this strategy is that nobody has to look at it. A silent
+    automation is indistinguishable from a broken one — Monday's dropped cron
+    proved that.
+    """
+    def _row(r):
+        act = r.get("action", "hold")
+        colour = {"buy": "#2a7a2a", "sell": "#cc3333"}.get(act, "#666")
+        if not r.get("ready"):
+            detail = f"warming up ({r.get('closes', 0)}/{r.get('need', 0)} days)"
+        else:
+            detail = (f"${r['last']:,.0f} vs ${r['avg']:,.0f} avg "
+                      f"({r['pct_vs_avg']:+.1%}) — {r['zone']}")
+        held = "held" if r.get("holding") else "in cash"
+        return (f"<tr><td style='padding:4px 14px 4px 0'><b>{r['asset']}</b></td>"
+                f"<td style='padding:4px 14px 4px 0;color:{colour}'>"
+                f"<b>{act.upper()}</b></td>"
+                f"<td style='padding:4px 14px 4px 0;color:#888'>{held}</td>"
+                f"<td style='padding:4px 0;color:#666;font-size:13px'>{detail}</td></tr>")
+
+    tag = "" if executed else "[DRY RUN] "
+    env = "" if live else " [DEMO]"
+    headline = "changed" if acted else "no change"
+    _send(f"{tag}₿ Crypto trend — {headline}{env}", f"""
+<h2 style='margin:0 0 2px'>{tag}Crypto trend check{env}</h2>
+<p style='color:#666;font-size:13px;margin:0 0 16px'>
+  Hold above the 100-day average, cash below it, 3% buffer either side.
+  Separate book from the momentum account.</p>
+<table>{"".join(_row(r) for r in rows)}</table>
+<p style='font-size:11px;color:#999;margin-top:18px'>
+  Checked daily; trades roughly twice a year per asset. This rule cuts drawdown
+  rather than raising return — the gain comes from the asset, not the timing.
+  Not financial advice.</p>
+""")
