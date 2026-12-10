@@ -1,12 +1,18 @@
 name: Crypto Trend
 
-# Daily, and it TRADES — but only if SWYFTX_LIVE is set to 1 in the repo
-# secrets. Without that the run talks to Swyftx's demo API and places nothing
-# real, which is where this should stay until a demo order has round tripped.
+# Daily, and a SCHEDULED run TRADES. Alpaca is the broker (crypto_status is
+# ACTIVE on the account), so this shares the account with the momentum book —
+# which is why momentum-rebalance.yml now filters holdings to its own universe
+# and honours BTCTREND_RESERVE_USD. Those two guards are the separation; there
+# is no longer a second venue enforcing it physically.
 #
-# SEPARATE FROM momentum-rebalance.yml ON PURPOSE: different broker, different
-# capital, different schedule, different ledger tag. Neither workflow can affect
-# the other's positions.
+# Set BTCTREND_BROKER=swyftx to use Swyftx instead, which restores hard
+# separation at the cost of an unverified order-type enum.
+#
+# TO START SAFELY: leave BTCTREND_MAX_USD small. The strategy is currently in
+# cash (BTC ~32% below its band) so nothing will trade until the trend turns,
+# which makes this a calm time to let a few scheduled runs go by and read the
+# emails before any money moves.
 on:
   schedule:
     # Crypto never closes, which is the one genuine operational advantage this
@@ -45,11 +51,17 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Crypto trend check
         env:
+          # Alpaca is the default venue — same keys the momentum book uses.
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_BASE_URL: ${{ secrets.ALPACA_BASE_URL }}
+          BTCTREND_BROKER: ${{ vars.BTCTREND_BROKER }}
+          BTCTREND_ASSETS: ${{ vars.BTCTREND_ASSETS }}
+          BTCTREND_MAX_USD: ${{ vars.BTCTREND_MAX_USD }}
+          # Only needed if BTCTREND_BROKER=swyftx.
           SWYFTX_API_KEY: ${{ secrets.SWYFTX_API_KEY }}
           SWYFTX_LIVE: ${{ secrets.SWYFTX_LIVE }}
           SWYFTX_PRIMARY: ${{ vars.SWYFTX_PRIMARY }}
-          BTCTREND_ASSETS: ${{ vars.BTCTREND_ASSETS }}
-          BTCTREND_MAX_AUD: ${{ vars.BTCTREND_MAX_AUD }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}

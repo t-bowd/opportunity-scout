@@ -69,32 +69,58 @@ doing its job.
 
 | | signal | momentum | **crypto trend** |
 |---|---|---|---|
-| broker | Alpaca | Alpaca | **Swyftx** |
+| broker | Alpaca | Alpaca | **Alpaca** (crypto) |
 | workflow | `daily.yml` | `momentum-rebalance.yml` | **`btc-trend.yml`** |
 | ledger tag | `strategy='signal'` | `'momentum'` | **`'btc_trend'`** |
-| capital | its own | its own | **`BTCTREND_MAX_AUD`** |
+| capital | its own | its own | **`BTCTREND_MAX_USD`** |
 
-The one place they could have collided: the momentum rebalance sells every
-broker holding outside its target. `run_momentum_rebalance.broker_state()` now
-filters holdings to the momentum universe and excludes foreign positions from
-the equity it sizes against, so momentum can only sell what momentum could have
-bought. There is a smoke check pinning that.
+Alpaca turned out to have crypto enabled on the account, so this book runs there
+rather than on Swyftx. That is the better venue — the client is the one already
+carrying the equity book, the order schema is published, and it settles in USD,
+which is the currency the rule was tested in.
+
+**The cost is that separation is no longer physical.** Two strategies now share
+one account, so it rests on two guards, both smoke-checked:
+
+1. **`broker_state()` filters to the momentum universe** and excludes foreign
+   positions from the equity it sizes against. The monthly rebalance sells every
+   holding outside its target, so without this, crypto would be liquidated on
+   the 1st of the month. Momentum may sell only what momentum could have bought.
+2. **`BTCTREND_RESERVE_USD` holds cash back from momentum.** This book is in
+   cash most of the time by design, and cash is indistinguishable from
+   unallocated capital — so without a reserve momentum absorbs the sleeve into
+   equities and there is nothing to buy with when the trend signal finally
+   fires.
+
+`BTCTREND_BROKER=swyftx` restores hard separation if you ever want it, at the
+cost of the unverified enum below and a currency mismatch against the signal.
 
 ## Setup
 
 1. Run `db/migrations/009_btc_trend_strategy.sql` in the Supabase SQL editor.
-2. Create a Swyftx API key (profile → API Keys) with scopes
-   `app.account.balance`, `app.orders.create`, `app.orders.read`.
-3. Add repo secret `SWYFTX_API_KEY`. **Leave `SWYFTX_LIVE` unset** — the client
-   defaults to `api.demo.swyftx.com.au` and places nothing real.
-4. Confirm the order-type codes (below), place a demo buy and a demo sell, check
-   they round trip.
-5. Only then set `SWYFTX_LIVE=1`, and start small.
+2. Set repo variable **`BTCTREND_MAX_USD`** to what this book may spend. Nothing
+   else is needed — it uses the Alpaca keys the momentum book already has.
+3. Set **`BTCTREND_RESERVE_USD`** to the same figure, so the monthly momentum
+   rebalance stops counting that cash as its own.
+4. Let a few daily runs go by and read the emails before changing anything.
 
-Optional repo variables: `BTCTREND_ASSETS` (default `BTC`; `BTC,ETH` is the
-other defensible setting), `BTCTREND_MAX_AUD`, `SWYFTX_PRIMARY` (default `AUD`).
+Confirmed on the account (2026-12-11): `crypto_status` **ACTIVE**, tier 1, 73
+tradable pairs, all fractional. `BTC/USD` minimum order is 0.000020427 — about a
+dollar — so a four-figure account is not a constraint here the way whole shares
+were for the equity book.
 
-## ⚠️ The one unverified thing
+Optional: `BTCTREND_ASSETS` (default `BTC`; `BTC,ETH` is the other defensible
+setting), `BTCTREND_BROKER` (`alpaca` default, `swyftx` alternative).
+
+### Alpaca crypto specifics this handles
+
+Crypto `time_in_force` must be `gtc` or `ioc` — the `day` the equity book uses
+is rejected outright. And `/v2/orders` takes `BTC/USD` while `/v2/positions`
+reports the same holding as `BTCUSD`; treating those as different assets would
+make the book see no position and buy again every single day, so both forms
+normalise to `BTC` and a smoke check pins it.
+
+## ⚠️ Unverified, and only if you choose Swyftx
 
 **Swyftx does not publish its `orderType` codes.** The request schema types the
 field as "number or number or string" and the single worked example sends `"1"`
@@ -112,6 +138,9 @@ python run_btc_trend.py --probe
 
 reads your own Swyftx order history and prints the `order_type` each past order
 actually used. Treat the defaults as a hypothesis until that agrees.
+
+**On Alpaca this problem does not exist** — the order schema is published and
+`--probe` says so and exits. That is the main reason Alpaca is the default.
 
 ## Current state
 

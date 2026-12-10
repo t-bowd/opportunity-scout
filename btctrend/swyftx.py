@@ -217,3 +217,57 @@ def probe(cli: SwyftxClient) -> None:
               f"status={r.get('status', '?')}")
     print("\n  Match the codes above against what you know each order was, then set")
     print("  SWYFTX_ORDERTYPE_MARKET_BUY / _MARKET_SELL if the defaults are wrong.")
+
+
+class SwyftxBroker:
+    """Swyftx wearing the same shape as AlpacaCryptoBroker, so btctrend/execute.py
+    does not care which venue it is talking to.
+
+    Kept as the ALTERNATIVE, not the default. Its advantage is real — a separate
+    account is separation you cannot accidentally undo in code — but it is paid
+    for with an unverified orderType enum and a currency mismatch against the
+    tested signal. Choose it with BTCTREND_BROKER=swyftx.
+    """
+    name = "swyftx"
+
+    def __init__(self, cli: SwyftxClient):
+        self.cli = cli
+        self.primary = cli.primary
+
+    def status(self) -> dict:
+        bal = self.cli.balances()
+        cash = bal.get(self.primary, 0.0)
+        return {"crypto_status": "ACTIVE", "enabled": True,
+                "cash": cash, "equity": cash,
+                "account": f"swyftx:{self.primary}"}
+
+    def holdings(self, assets: list[str]) -> dict[str, float]:
+        bal = self.cli.balances()
+        return {a.upper(): bal.get(a.upper(), 0.0) for a in assets}
+
+    def cash(self) -> float:
+        return self.cli.balances().get(self.primary, 0.0)
+
+    def buy_notional(self, asset: str, usd: float) -> dict:
+        # `usd` is really "one slot of the primary currency", which for a Swyftx
+        # account is AUD. Named for the interface, not the denomination.
+        return self.cli.market_order("buy", asset, usd, self.primary)
+
+    def sell_qty(self, asset: str, qty: float) -> dict:
+        return self.cli.market_order("sell", asset, qty, asset)
+
+    def fill(self, res: dict) -> tuple[float | None, float | None]:
+        order = res.get("order") if isinstance(res, dict) else None
+        if not isinstance(order, dict):
+            return None, None
+        try:
+            amount = float(order.get("amount") or 0)
+            rate = float(order.get("rate") or 0)
+        except (TypeError, ValueError):
+            return None, None
+        return (amount, rate) if amount > 0 and rate > 0 else (None, None)
+
+
+def broker() -> SwyftxBroker | None:
+    cli = client()
+    return SwyftxBroker(cli) if cli is not None else None

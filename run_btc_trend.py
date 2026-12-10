@@ -5,15 +5,24 @@ The daily crypto trend check.
     python run_btc_trend.py --probe         # confirm the Swyftx orderType codes
     python run_btc_trend.py --execute       # places orders
 
-SEPARATE FROM THE MOMENTUM BOOK, BY CONSTRUCTION
-  different broker      Swyftx, not Alpaca — so the momentum rebalance, which
-                        sells every Alpaca holding outside its top 5, physically
-                        cannot see or sell this position
-  different capital     whatever is in the Swyftx account, capped by
-                        BTCTREND_MAX_AUD
+BROKER: ALPACA BY DEFAULT (BTCTREND_BROKER=swyftx switches venues).
+Alpaca turned out to have crypto enabled on the account — crypto_status ACTIVE,
+73 tradable pairs, all fractional, BTC/USD from about a dollar. That makes it the
+better venue on three counts: the client is the one already carrying the equity
+book, the order schema is published (no undocumented enum to guess at), and it
+settles in USD, which is the currency the rule was tested in.
+
+SEPARATE FROM THE MOMENTUM BOOK
   different workflow    btc-trend.yml on its own daily cron
   different ledger tag  strategy='btc_trend' (migration 009), so expectancy for
                         this book never blends into the other two
+  different capital     BTCTREND_MAX_USD caps what this book may spend, and
+                        BTCTREND_RESERVE_USD holds cash back from momentum
+
+Sharing the Alpaca account means separation is no longer physical: it rests on
+the universe filter in run_momentum_rebalance.broker_state(), which stops the
+monthly rebalance selling a holding it did not buy, and on the cash reserve, so
+the two books do not race each other for the same dollars. Both are smoke-checked.
 
 WHAT IT DOES, ONCE A DAY
   1. pull completed daily closes for each configured asset
@@ -99,32 +108,54 @@ def main() -> int:
           f"{sig.BUFFER:.0%} buffer either side")
     print(f"assets: {', '.join(ASSETS)}\n")
 
-    from btctrend import swyftx
-    cli = swyftx.client()
-    live = os.environ.get("SWYFTX_LIVE", "").strip() == "1"
-
-    if args.probe:
-        if cli is None:
-            print("[btctrend] SWYFTX_API_KEY not set — nothing to probe.")
-            return 1
-        swyftx.probe(cli)
-        return 0
+    which = os.environ.get("BTCTREND_BROKER", "alpaca").strip().lower()
+    brk, live = None, True
+    if which == "swyftx":
+        from btctrend import swyftx
+        brk = swyftx.broker()
+        live = os.environ.get("SWYFTX_LIVE", "").strip() == "1"
+        if args.probe:
+            if brk is None:
+                print("[btctrend] SWYFTX_API_KEY not set — nothing to probe.")
+                return 1
+            swyftx.probe(brk.cli)
+            return 0
+    else:
+        from btctrend import alpaca_crypto
+        brk = alpaca_crypto.broker()
+        if args.probe:
+            print("[btctrend] --probe only applies to Swyftx; Alpaca publishes "
+                  "its order schema, so there is no enum to guess at.")
+            return 0
 
     # --- what do we hold? ------------------------------------------------
     held: dict[str, float] = {}
-    cash_aud = 0.0
-    if cli is None:
-        print("[btctrend] Swyftx not configured — signal only, no holdings, "
-              "no orders.\n")
+    cash = 0.0
+    if brk is None:
+        print(f"[btctrend] {which} not configured — signal only, no holdings, "
+              f"no orders.\n")
     else:
         try:
-            bal = cli.balances()
-            primary = cli.primary
-            cash_aud = bal.get(primary, 0.0)
-            held = {a: bal.get(a, 0.0) for a in ASSETS}
-            print(f"[btctrend] Swyftx: {primary} {cash_aud:,.2f} cash, "
-                  + ", ".join(f"{a} {q:.8f}" for a, q in held.items()) + "\n")
-        except swyftx.SwyftxError as e:
+            st = brk.status()
+            # THE GATE. Crypto is an account-level entitlement, so this is also
+            # how the live account gets verified: a dry run prints it and an
+            # --execute run refuses rather than firing an order that would be
+            # rejected (or worse, half-work).
+            if which != "swyftx":
+                print(f"[btctrend] Alpaca {st.get('account')}: "
+                      f"crypto_status={st.get('crypto_status')}, "
+                      f"${st['cash']:,.2f} cash of ${st['equity']:,.2f} equity")
+                if not st.get("enabled"):
+                    print("[btctrend] crypto is NOT enabled on this account — "
+                          "enable it in the Alpaca dashboard, or set "
+                          "BTCTREND_BROKER=swyftx.")
+                    if args.execute:
+                        return 1
+            cash = st["cash"]
+            held = brk.holdings(ASSETS)
+            print("[btctrend] held: " + (", ".join(
+                f"{a} {q:.8f}" for a, q in held.items()) or "nothing") + "\n")
+        except Exception as e:
             print(f"[btctrend] could not read the account ({e})")
             if args.execute:
                 print("[btctrend] refusing to trade without knowing the balances.")
@@ -173,13 +204,13 @@ def main() -> int:
         print("[btctrend] DRY RUN — no orders placed. Pass --execute to trade.")
         report(executed=False)
         return 0
-    if cli is None:
-        print("[btctrend] --execute given but Swyftx is not configured. "
-              "Refusing to trade.")
+    if brk is None:
+        print(f"[btctrend] --execute given but {which} is not configured. "
+              f"Refusing to trade.")
         return 1
 
     from btctrend.execute import apply
-    rc = apply(cli, actions, cash_aud, len(ASSETS))
+    rc = apply(brk, actions, cash, len(ASSETS))
     report(executed=True)
     return rc
 

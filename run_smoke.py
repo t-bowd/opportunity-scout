@@ -980,28 +980,76 @@ check("btctrend follows a real trend in both directions",
 
 def _check_trend_budget_cap():
     import os as _os
-    prior = _os.environ.pop("BTCTREND_MAX_AUD", None)
+    saved = {k: _os.environ.pop(k, None)
+             for k in ("BTCTREND_MAX_AUD", "BTCTREND_MAX_USD")}
     try:
         # No cap: one slot of the cash, less the 0.5% headroom.
-        assert abs(bexec.budget_aud(1000.0, 1) - 995.0) < 0.01
-        assert abs(bexec.budget_aud(1000.0, 2) - 497.5) < 0.01
-        # The cap BINDS, and binds below the cash.
-        _os.environ["BTCTREND_MAX_AUD"] = "200"
-        assert abs(bexec.budget_aud(1000.0, 1) - 199.0) < 0.01
+        assert abs(bexec.budget(1000.0, 1) - 995.0) < 0.01
+        assert abs(bexec.budget(1000.0, 2) - 497.5) < 0.01
+        # The cap BINDS, and binds below the cash. Both names work, because the
+        # repo variable was created as _AUD before the venue moved to Alpaca.
+        for var in ("BTCTREND_MAX_USD", "BTCTREND_MAX_AUD"):
+            _os.environ[var] = "200"
+            assert abs(bexec.budget(1000.0, 1) - 199.0) < 0.01, f"{var} ignored"
+            _os.environ.pop(var)
         # Cash below the cap still wins — never spend money we do not have.
-        assert abs(bexec.budget_aud(50.0, 1) - 49.75) < 0.01
+        _os.environ["BTCTREND_MAX_USD"] = "5000"
+        assert abs(bexec.budget(50.0, 1) - 49.75) < 0.01
         # A malformed cap must FAIL CLOSED. Ignoring it would uncap the account.
-        _os.environ["BTCTREND_MAX_AUD"] = "two hundred"
-        assert bexec.budget_aud(1000.0, 1) == 0.0, "garbage cap did not fail closed"
+        _os.environ["BTCTREND_MAX_USD"] = "two hundred"
+        assert bexec.budget(1000.0, 1) == 0.0, "garbage cap did not fail closed"
         # Never negative, never divide by zero.
-        _os.environ.pop("BTCTREND_MAX_AUD")
-        assert bexec.budget_aud(-5.0, 1) == 0.0
-        assert bexec.budget_aud(100.0, 0) > 0
+        _os.environ.pop("BTCTREND_MAX_USD")
+        assert bexec.budget(-5.0, 1) == 0.0
+        assert bexec.budget(100.0, 0) > 0
     finally:
-        _os.environ.pop("BTCTREND_MAX_AUD", None)
-        if prior is not None:
-            _os.environ["BTCTREND_MAX_AUD"] = prior
+        for k, v in saved.items():
+            _os.environ.pop(k, None)
+            if v is not None:
+                _os.environ[k] = v
 check("btctrend capital cap binds, fails closed on garbage", _check_trend_budget_cap)
+
+
+def _check_alpaca_crypto_symbols():
+    """BTCUSD from /v2/positions and BTC/USD from /v2/orders are the SAME asset.
+    Treating them as different makes the book see no holding and buy again, every
+    day — a daily doubling-down that the dry run would not reveal."""
+    from btctrend import alpaca_crypto as ac
+    assert ac.pair("BTC") == "BTC/USD"
+    assert ac.pair("BTC/USD") == "BTC/USD"
+    for s in ("BTCUSD", "BTC/USD", "btcusd"):
+        assert ac.bare(s) == "BTC", f"{s} did not normalise to BTC"
+    assert ac.bare("ETHUSDT") == "ETH" and ac.bare("ETHUSDC") == "ETH"
+    assert ac.bare("BCHBTC") == "BCH"
+    # Crypto time-in-force must NOT be the equity book's 'day' — Alpaca rejects it.
+    assert ac.TIF in ("gtc", "ioc"), f"invalid crypto TIF {ac.TIF!r}"
+check("alpaca crypto symbol forms agree, and the TIF is crypto-legal",
+      _check_alpaca_crypto_symbols)
+
+
+def _check_crypto_cash_reserve():
+    """Momentum must hold back the crypto book's cash. Without this it absorbs
+    the sleeve into equities while the trend signal is in cash — which is most
+    of the time — and there is nothing to buy with when the signal fires."""
+    import os as _os
+    import run_momentum_rebalance as rmr
+    prior = _os.environ.pop("BTCTREND_RESERVE_USD", None)
+    try:
+        assert rmr._reserve_usd() == 0.0, "reserved something when unset"
+        _os.environ["BTCTREND_RESERVE_USD"] = "250"
+        assert rmr._reserve_usd() == 250.0
+        _os.environ["BTCTREND_RESERVE_USD"] = "-50"
+        assert rmr._reserve_usd() == 0.0, "negative reserve not clamped"
+        _os.environ["BTCTREND_RESERVE_USD"] = "lots"
+        assert rmr._reserve_usd() == 0.0, "garbage reserve not ignored"
+    finally:
+        _os.environ.pop("BTCTREND_RESERVE_USD", None)
+        if prior is not None:
+            _os.environ["BTCTREND_RESERVE_USD"] = prior
+    import inspect
+    src = inspect.getsource(rmr.broker_state)
+    assert "_reserve_usd" in src, "broker_state stopped applying the reserve"
+check("momentum reserves the crypto book's cash", _check_crypto_cash_reserve)
 
 
 def _check_momentum_ignores_foreign_holdings():

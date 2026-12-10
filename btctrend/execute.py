@@ -3,25 +3,27 @@ Order placement for the crypto trend book.
 
 Separated from the decision the same way momentum/execute.py is: importing this
 module is the last step before anything trades, and run_btc_trend only imports it
-after BOTH gates have passed (--execute, and a configured client).
+after every gate has passed.
 
-SELLS GO FIRST. Same reason as the equity book — the account is cash, not margin,
-so a buy placed before its funding sell has settled is simply rejected.
+Works against a BROKER ADAPTER (btctrend/alpaca_crypto.py, btctrend/swyftx.py),
+so the rule and the plumbing stay independent and the adapter is the only thing
+that has to know a venue's quirks.
 
-SIZE IS CAPPED, TWICE OVER. BTCTREND_MAX_AUD is a hard ceiling the sizer cannot
-breach, and the order is additionally capped by the cash that actually exists.
-The momentum book learnt that one expensively: sizing buys off pre-sell equity
-meant the first order filled and the rest were rejected, leaving the book
-concentrated in whatever came first alphabetically.
+SELLS GO FIRST. The account is cash, not margin, so a buy placed before its
+funding sell has settled is simply rejected.
+
+SIZE IS CAPPED THREE WAYS: an equal-weight slot, a hard BTCTREND_MAX_AUD/USD
+ceiling, and the cash that actually exists. The momentum book learnt the last one
+expensively — sizing buys off pre-sell equity meant the first order filled and
+the rest were rejected, leaving the book concentrated in whatever came first.
 """
 from __future__ import annotations
 
 import os
 
 from btctrend import store
-from btctrend.swyftx import SwyftxError
 
-MIN_ORDER_AUD = 10.0
+MIN_ORDER_USD = 5.0        # below this the spread is most of the trade
 
 
 def _fx() -> float | None:
@@ -33,31 +35,35 @@ def _fx() -> float | None:
         return None
 
 
-def budget_aud(cash_aud: float, n_assets: int) -> float:
+def budget(cash: float, n_assets: int) -> float:
     """What one slot may spend: equal weight, capped, never more than the cash.
 
-    Pure so the smoke test can pin it down — this is the function standing
-    between a configuration mistake and the whole account.
+    Pure so the smoke test can pin it down — this function is what stands between
+    a configuration mistake and the whole account. Reads BTCTREND_MAX_AUD (the
+    original name, kept so an existing repo variable does not silently stop
+    working) or BTCTREND_MAX_USD.
     """
     n = max(1, n_assets)
-    cap = os.environ.get("BTCTREND_MAX_AUD", "").strip()
-    pool = cash_aud
-    if cap:
+    pool = cash
+    for var in ("BTCTREND_MAX_USD", "BTCTREND_MAX_AUD"):
+        cap = os.environ.get(var, "").strip()
+        if not cap:
+            continue
         try:
             pool = min(pool, float(cap))
         except ValueError:
-            print(f"[btctrend/exec] BTCTREND_MAX_AUD={cap!r} is not a number "
-                  f"— ignoring the cap is NOT safe, so treating it as 0")
+            # Ignoring an unparseable cap would UNCAP the account, so fail closed.
+            print(f"[btctrend/exec] {var}={cap!r} is not a number — failing "
+                  f"closed rather than trading uncapped")
             return 0.0
-    # 0.5% back so a market fill a touch above the quote is not rejected outright.
+    # 0.5% back so a market fill a touch above the quote is not rejected.
     return max(0.0, (pool / n) * 0.995)
 
 
-def apply(cli, actions: list[dict], cash_aud: float, n_assets: int) -> int:
+def apply(brk, actions: list[dict], cash: float, n_assets: int) -> int:
     """Place one order per action. Returns 0 if everything worked."""
     fx = _fx()
     failed = 0
-
     sells = [a for a in actions if a["action"] == "sell"]
     buys = [a for a in actions if a["action"] == "buy"]
 
@@ -67,71 +73,48 @@ def apply(cli, actions: list[dict], cash_aud: float, n_assets: int) -> int:
             print(f"[btctrend/exec] {asset}: nothing held, skipping sell")
             continue
         try:
-            # Quantity denominated in the CRYPTO, so the whole holding goes.
-            res = cli.market_order("sell", asset, qty, asset)
-            print(f"[btctrend/exec] SOLD {asset} {qty:.8f} "
-                  f"(order {res.get('orderUuid', '?')})")
-            price = a.get("last")
+            order = brk.sell_qty(asset, qty)
+            filled_qty, price = brk.fill(order)
+            print(f"[btctrend/exec] SOLD {asset} {filled_qty or qty:.8f}"
+                  + (f" @ ${price:,.2f}" if price else " (fill unconfirmed)"))
             if price:
                 store.record_exit(asset, price, fx)
-        except SwyftxError as e:
+            else:
+                print(f"[btctrend/exec] {asset}: fill not confirmed — the ORDER "
+                      f"went through, the ledger row is missing")
+        except Exception as e:
             print(f"[btctrend/exec] SELL {asset} FAILED: {e}")
             failed += 1
 
     if sells and buys:
         print("[btctrend/exec] sells done; buying against the proceeds")
         try:
-            cash_aud = cli.balances().get(cli.primary, cash_aud)
-        except SwyftxError:
+            cash = brk.cash()
+        except Exception:
             pass           # keep the figure we came in with
 
-    slot = budget_aud(cash_aud, n_assets)
+    slot = budget(cash, n_assets)
     for a in buys:
         asset = a["asset"]
-        if slot < MIN_ORDER_AUD:
+        if slot < MIN_ORDER_USD:
             print(f"[btctrend/exec] BUY {asset} skipped — ${slot:,.2f} is below "
-                  f"the ${MIN_ORDER_AUD:,.2f} minimum worth trading")
+                  f"the ${MIN_ORDER_USD:,.2f} minimum worth trading")
             continue
         try:
-            # Quantity denominated in AUD, so this spends a fixed dollar amount
-            # and Swyftx works out the fraction of a coin.
-            res = cli.market_order("buy", asset, slot, cli.primary)
-            print(f"[btctrend/exec] BOUGHT {asset} with ${slot:,.2f} AUD "
-                  f"(order {res.get('orderUuid', '?')})")
-            # Read the fill back off the broker rather than trusting the quote.
-            filled_qty, price = _fill_from(res, slot)
+            order = brk.buy_notional(asset, slot)
+            filled_qty, price = brk.fill(order)
+            print(f"[btctrend/exec] BOUGHT {asset} with ${slot:,.2f}"
+                  + (f" — {filled_qty:.8f} @ ${price:,.2f}" if price else
+                     " (fill unconfirmed)"))
             if filled_qty and price:
                 store.record_entry(asset, filled_qty, price, fx)
             else:
-                print(f"[btctrend/exec] {asset}: could not read the fill back — "
-                      f"the ORDER went through, the ledger row is missing")
-        except SwyftxError as e:
+                print(f"[btctrend/exec] {asset}: fill not confirmed — the ORDER "
+                      f"went through, the ledger row is missing")
+        except Exception as e:
             print(f"[btctrend/exec] BUY {asset} FAILED: {e}")
             failed += 1
 
     print(f"[btctrend/exec] done — {len(sells)} sell(s), {len(buys)} buy(s), "
           f"{failed} failure(s)")
     return 1 if failed else 0
-
-
-def _fill_from(res: dict, spent_aud: float) -> tuple[float | None, float | None]:
-    """(quantity, price_aud) out of a Swyftx order response.
-
-    The response nests an `order` object whose field names are documented but
-    whose population on a market order is not, so every read is defensive and a
-    miss costs the ledger row, never the trade.
-    """
-    order = res.get("order") if isinstance(res, dict) else None
-    if not isinstance(order, dict):
-        return None, None
-    try:
-        amount = float(order.get("amount") or 0)       # units of the crypto
-        rate = float(order.get("rate") or 0)
-    except (TypeError, ValueError):
-        return None, None
-    if amount <= 0:
-        return None, None
-    # `rate` is quoted per the pair's primary; derive the AUD price from what we
-    # actually spent instead, which is unambiguous.
-    price = spent_aud / amount if amount else (rate or None)
-    return amount, price

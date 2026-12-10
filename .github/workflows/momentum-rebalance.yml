@@ -39,6 +39,9 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Rebalance
         env:
+          # Cash held back for the crypto trend book, which shares this
+          # account and sits in cash most of the time by design.
+          BTCTREND_RESERVE_USD: ${{ vars.BTCTREND_RESERVE_USD }}
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           ALPACA_BASE_URL: ${{ secrets.ALPACA_BASE_URL }}
