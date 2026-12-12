@@ -1027,6 +1027,49 @@ check("alpaca crypto symbol forms agree, and the TIF is crypto-legal",
       _check_alpaca_crypto_symbols)
 
 
+def _check_empty_github_vars():
+    """An UNSET GitHub repo variable reaches the job as an EMPTY STRING, not as a
+    missing one. Reading it with os.environ.get(name, default) returns "", the
+    default never applies, and the first live crypto runs checked ZERO assets
+    every day while reporting "nothing to do" — a silent no-op that looked like a
+    strategy correctly in cash."""
+    import os as _os
+    import importlib
+    from btctrend.config import env, env_list
+    saved = {k: _os.environ.get(k) for k in ("BTCTREND_ASSETS", "BTCTREND_BROKER")}
+    try:
+        for blank in ("", "   "):
+            _os.environ["BTCTREND_ASSETS"] = blank
+            assert env_list("BTCTREND_ASSETS", "BTC") == ["BTC"], f"{blank!r} -> no assets"
+            assert env("BTCTREND_ASSETS", "X") == "X"
+        _os.environ["BTCTREND_ASSETS"] = "btc, eth ,"
+        assert env_list("BTCTREND_ASSETS", "BTC") == ["BTC", "ETH"]
+        # And the RUNNER, which is what actually broke, not just the helper.
+        _os.environ["BTCTREND_ASSETS"] = ""
+        import run_btc_trend
+        importlib.reload(run_btc_trend)
+        assert run_btc_trend.ASSETS == ["BTC"], (
+            f"runner parsed an empty repo variable to {run_btc_trend.ASSETS}")
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                _os.environ.pop(k, None)
+            else:
+                _os.environ[k] = v
+    # No vars-fed setting may be read raw anywhere in the package.
+    import pathlib
+    for f in list(pathlib.Path("btctrend").glob("*.py")) + [pathlib.Path("run_btc_trend.py")]:
+        if f.name == "config.py":
+            continue
+        src = f.read_text()
+        for name in ("BTCTREND_ASSETS", "BTCTREND_BROKER", "SWYFTX_PRIMARY",
+                     "SWYFTX_ORDERTYPE_MARKET_BUY", "SWYFTX_ORDERTYPE_MARKET_SELL"):
+            assert f'os.environ.get("{name}"' not in src, (
+                f"{f}: {name} read raw — an unset repo variable arrives as ''")
+check("unset GitHub repo variables fall back to defaults, not to empty",
+      _check_empty_github_vars)
+
+
 def _check_crypto_cash_reserve():
     """Momentum must hold back the crypto book's cash. Without this it absorbs
     the sleeve into equities while the trend signal is in cash — which is most

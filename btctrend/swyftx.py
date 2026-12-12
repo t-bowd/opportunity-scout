@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import json
 import os
+
+from btctrend.config import env
 import urllib.error
 import urllib.request
 
@@ -45,8 +47,8 @@ USER_AGENT = "OpportunityScout/1.0"
 
 # Hypothesis, not documented fact — see the warning above.
 ORDER_TYPES = {
-    "buy": os.environ.get("SWYFTX_ORDERTYPE_MARKET_BUY", "MARKET_BUY"),
-    "sell": os.environ.get("SWYFTX_ORDERTYPE_MARKET_SELL", "MARKET_SELL"),
+    "buy": env("SWYFTX_ORDERTYPE_MARKET_BUY", "MARKET_BUY"),
+    "sell": env("SWYFTX_ORDERTYPE_MARKET_SELL", "MARKET_SELL"),
 }
 
 
@@ -184,7 +186,7 @@ def client() -> SwyftxClient | None:
     live = os.environ.get("SWYFTX_LIVE", "").strip() == "1"
     base = LIVE_BASE if live else DEMO_BASE
     print(f"[swyftx] {'LIVE' if live else 'DEMO'} — {base}")
-    return SwyftxClient(key, base, os.environ.get("SWYFTX_PRIMARY", "AUD"))
+    return SwyftxClient(key, base, env("SWYFTX_PRIMARY", "AUD"))
 
 
 def probe(cli: SwyftxClient) -> None:

@@ -52,13 +52,15 @@ from dotenv import load_dotenv
 load_dotenv(".env.local")
 
 from btctrend import signal as sig
+from btctrend.config import env, env_list
 
 # One asset by default. Bitcoin is the strongest of the twelve tested — the only
 # one where buy-and-hold itself compounded above +45% — and adding a second coin
 # mostly adds correlation, not diversification. ETH also qualified (it cut the
 # drawdown from -94% to -69%) so it is a one-word change, not a rebuild.
-ASSETS = [a.strip().upper() for a in
-          os.environ.get("BTCTREND_ASSETS", "BTC").split(",") if a.strip()]
+# Read through env_list, NOT os.environ.get: an unset repo variable reaches the
+# job as an EMPTY STRING, which made the first live runs check zero assets.
+ASSETS = env_list("BTCTREND_ASSETS", "BTC")
 
 # Yahoo's symbol for the USD series the rule was tested on.
 YAHOO = {"BTC": "BTC-USD", "ETH": "ETH-USD", "SOL": "SOL-USD",
@@ -106,9 +108,16 @@ def main() -> int:
     print(f"=== Crypto trend — {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC ===")
     print(f"rule: hold above the {sig.MA_DAYS}d average, cash below, "
           f"{sig.BUFFER:.0%} buffer either side")
-    print(f"assets: {', '.join(ASSETS)}\n")
+    print(f"assets: {', '.join(ASSETS) or '(NONE)'}\n")
+    if not ASSETS:
+        # Fail the run, loudly. "Nothing to do today" over an empty list is the
+        # silent-automation failure this book already had once: it reads exactly
+        # like a strategy correctly sitting in cash.
+        print("[btctrend] ERROR: no assets configured — refusing to report a "
+              "check that checked nothing.")
+        return 1
 
-    which = os.environ.get("BTCTREND_BROKER", "alpaca").strip().lower()
+    which = env("BTCTREND_BROKER", "alpaca").lower()
     brk, live = None, True
     if which == "swyftx":
         from btctrend import swyftx
