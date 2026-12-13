@@ -128,6 +128,13 @@ def notify_btc_trend(rows, executed: bool, live: bool, acted: bool):
         else:
             detail = (f"${r['last']:,.0f} vs ${r['avg']:,.0f} avg "
                       f"({r['pct_vs_avg']:+.1%}) — {r['zone']}")
+            # Tim read "won't buy until ~$70k" as a fixed target and asked,
+            # reasonably, why not buy now. It is not fixed: the average falls while
+            # price stays low, and historically the rule re-entered 20-40% off the
+            # bottom, well below where it sold. Say so in the email itself.
+            if act == "hold" and not r.get("holding"):
+                detail += (" <br><span style='color:#999'>Buy point falls daily "
+                           "as the average catches down to the price.</span>")
         held = "held" if r.get("holding") else "in cash"
         return (f"<tr><td style='padding:4px 14px 4px 0'><b>{r['asset']}</b></td>"
                 f"<td style='padding:4px 14px 4px 0;color:{colour}'>"

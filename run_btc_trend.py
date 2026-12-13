@@ -185,7 +185,8 @@ def main() -> int:
         if info["action"] == "hold":
             move = info.get("to_buy_pct") if not holding else info.get("to_sell_pct")
             if move is not None:
-                print(f"      needs {move:+.1%} to flip")
+                print(f"      needs {move:+.1%} to flip TODAY — the threshold is the "
+                      f"100-day average, which keeps moving toward the price")
 
     actions = [r for r in rows if r.get("action") in ("buy", "sell")]
 
