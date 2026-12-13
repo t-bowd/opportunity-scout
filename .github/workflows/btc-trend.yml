@@ -1,18 +1,9 @@
 name: Crypto Trend
 
-# Daily, and a SCHEDULED run TRADES. Alpaca is the broker (crypto_status is
-# ACTIVE on the account), so this shares the account with the momentum book —
-# which is why momentum-rebalance.yml now filters holdings to its own universe
-# and honours BTCTREND_RESERVE_USD. Those two guards are the separation; there
-# is no longer a second venue enforcing it physically.
-#
-# Set BTCTREND_BROKER=swyftx to use Swyftx instead, which restores hard
-# separation at the cost of an unverified order-type enum.
-#
-# TO START SAFELY: leave BTCTREND_MAX_USD small. The strategy is currently in
-# cash (BTC ~32% below its band) so nothing will trade until the trend turns,
-# which makes this a calm time to let a few scheduled runs go by and read the
-# emails before any money moves.
+# Daily, and a SCHEDULED run TRADES — on Swyftx, in its own account, with its
+# own money. Until SWYFTX_LIVE=1 is set as a secret it talks to Swyftx's DEMO
+# API and nothing real moves. Leave it that way until --probe has confirmed the
+# order codes.
 on:
   schedule:
     # Crypto never closes, which is the one genuine operational advantage this
@@ -51,17 +42,16 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Crypto trend check
         env:
-          # Alpaca is the default venue — same keys the momentum book uses.
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
-          ALPACA_BASE_URL: ${{ secrets.ALPACA_BASE_URL }}
-          BTCTREND_BROKER: ${{ vars.BTCTREND_BROKER }}
+          # Swyftx only. This job deliberately has NO Alpaca keys: it cannot see
+          # or touch the momentum account, which is what keeps the money apart.
           BTCTREND_ASSETS: ${{ vars.BTCTREND_ASSETS }}
-          BTCTREND_MAX_USD: ${{ vars.BTCTREND_MAX_USD }}
-          # Only needed if BTCTREND_BROKER=swyftx.
+          BTCTREND_MAX_AUD: ${{ vars.BTCTREND_MAX_AUD }}
           SWYFTX_API_KEY: ${{ secrets.SWYFTX_API_KEY }}
           SWYFTX_LIVE: ${{ secrets.SWYFTX_LIVE }}
           SWYFTX_PRIMARY: ${{ vars.SWYFTX_PRIMARY }}
+          # Only needed if --probe shows the codes differ from the defaults.
+          SWYFTX_ORDERTYPE_MARKET_BUY: ${{ vars.SWYFTX_ORDERTYPE_MARKET_BUY }}
+          SWYFTX_ORDERTYPE_MARKET_SELL: ${{ vars.SWYFTX_ORDERTYPE_MARKET_SELL }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}

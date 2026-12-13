@@ -5,24 +5,19 @@ The daily crypto trend check.
     python run_btc_trend.py --probe         # confirm the Swyftx orderType codes
     python run_btc_trend.py --execute       # places orders
 
-BROKER: ALPACA BY DEFAULT (BTCTREND_BROKER=swyftx switches venues).
-Alpaca turned out to have crypto enabled on the account — crypto_status ACTIVE,
-73 tradable pairs, all fractional, BTC/USD from about a dollar. That makes it the
-better venue on three counts: the client is the one already carrying the equity
-book, the order schema is published (no undocumented enum to guess at), and it
-settles in USD, which is the currency the rule was tested in.
+BROKER: SWYFTX, IN ITS OWN ACCOUNT, WITH ITS OWN MONEY.
+Stocks live in Alpaca, crypto lives in Swyftx, and neither job holds the other's
+keys — so the two books cannot mix, and there is nothing to keep in sync.
 
-SEPARATE FROM THE MOMENTUM BOOK
-  different workflow    btc-trend.yml on its own daily cron
-  different ledger tag  strategy='btc_trend' (migration 009), so expectancy for
-                        this book never blends into the other two
-  different capital     BTCTREND_MAX_USD caps what this book may spend, and
-                        BTCTREND_RESERVE_USD holds cash back from momentum
+We tried sharing the Alpaca account (it does have crypto enabled) and backed out
+on 2026-12-13. Keeping two strategies' money apart in one account needs a ledger
+of each one's capital; the fixed cash reserve standing in for that could not
+track money that grows and shrinks, and it double-counted a held position. A
+separate account is separation nobody can get wrong.
 
-Sharing the Alpaca account means separation is no longer physical: it rests on
-the universe filter in run_momentum_rebalance.broker_state(), which stops the
-monthly rebalance selling a holding it did not buy, and on the cash reserve, so
-the two books do not race each other for the same dollars. Both are smoke-checked.
+The cost: Swyftx does not publish its orderType codes, so they are confirmed from
+a real order with --probe before going live. BTCTREND_BROKER=alpaca still works
+in code, but this workflow deliberately carries no Alpaca keys.
 
 WHAT IT DOES, ONCE A DAY
   1. pull completed daily closes for each configured asset
@@ -117,7 +112,7 @@ def main() -> int:
               "check that checked nothing.")
         return 1
 
-    which = env("BTCTREND_BROKER", "alpaca").lower()
+    which = env("BTCTREND_BROKER", "swyftx").lower()
     brk, live = None, True
     if which == "swyftx":
         from btctrend import swyftx

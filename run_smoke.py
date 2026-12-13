@@ -1070,29 +1070,50 @@ check("unset GitHub repo variables fall back to defaults, not to empty",
       _check_empty_github_vars)
 
 
-def _check_crypto_cash_reserve():
-    """Momentum must hold back the crypto book's cash. Without this it absorbs
-    the sleeve into equities while the trend signal is in cash — which is most
-    of the time — and there is nothing to buy with when the signal fires."""
-    import os as _os
-    import run_momentum_rebalance as rmr
-    prior = _os.environ.pop("BTCTREND_RESERVE_USD", None)
-    try:
-        assert rmr._reserve_usd() == 0.0, "reserved something when unset"
-        _os.environ["BTCTREND_RESERVE_USD"] = "250"
-        assert rmr._reserve_usd() == 250.0
-        _os.environ["BTCTREND_RESERVE_USD"] = "-50"
-        assert rmr._reserve_usd() == 0.0, "negative reserve not clamped"
-        _os.environ["BTCTREND_RESERVE_USD"] = "lots"
-        assert rmr._reserve_usd() == 0.0, "garbage reserve not ignored"
-    finally:
-        _os.environ.pop("BTCTREND_RESERVE_USD", None)
-        if prior is not None:
-            _os.environ["BTCTREND_RESERVE_USD"] = prior
+def _check_books_physically_separate():
+    """The crypto book's money is kept apart by living in a DIFFERENT ACCOUNT, and
+    that only holds while the crypto job cannot reach the stock account. A
+    shared-account design was tried and backed out: a fixed cash reserve cannot
+    track money that grows and shrinks, and it double-counted a held position."""
+    import pathlib
+    crypto = pathlib.Path(".github/workflows/btc-trend.yml").read_text()
+    assert "ALPACA" not in crypto, (
+        "the crypto workflow can see the momentum account's Alpaca keys again")
+    assert "SWYFTX_API_KEY" in crypto
+    mom = pathlib.Path(".github/workflows/momentum-rebalance.yml").read_text()
+    assert "SWYFTX" not in mom, "the momentum workflow can see the crypto account"
+    assert "BTCTREND_RESERVE" not in mom, "the shared-account reserve crept back"
+    import run_btc_trend
     import inspect
-    src = inspect.getsource(rmr.broker_state)
-    assert "_reserve_usd" in src, "broker_state stopped applying the reserve"
-check("momentum reserves the crypto book's cash", _check_crypto_cash_reserve)
+    assert 'env("BTCTREND_BROKER", "swyftx")' in inspect.getsource(run_btc_trend.main), (
+        "crypto no longer defaults to its own Swyftx account")
+check("crypto and momentum live in separate accounts, neither holds the other's keys",
+      _check_books_physically_separate)
+
+
+def _check_swyftx_fill_ignores_rate():
+    """Swyftx does not document which way round `rate` is quoted. Price must come
+    from what changed hands, or a wrong guess records a bitcoin at $0.00001."""
+    from btctrend.swyftx import SwyftxBroker
+
+    class _Cli:
+        primary = "AUD"
+        def market_order(self, *a, **k):
+            return {}
+    b = SwyftxBroker(_Cli())
+    b.buy_notional("BTC", 700.0)
+    # rate here is deliberately absurd in BOTH directions; it must be ignored.
+    coins, price = b.fill({"order": {"amount": "0.01", "rate": "0.0000143"}})
+    assert coins == 0.01 and abs(price - 70000.0) < 0.01, f"buy price {price}"
+    # Sell: total/amount, but only when it lands in AUD territory.
+    coins, price = b.fill({"order": {"amount": "0.01", "total": "690", "rate": "9e9"}})
+    assert abs(price - 69000.0) < 0.01, f"sell price {price}"
+    coins, price = b.fill({"order": {"amount": "0.01", "total": "0.0000001"}})
+    assert price is None, "trusted a total that is not AUD"
+    assert b.fill({"order": {"amount": "0"}}) == (None, None)
+    assert b.fill({}) == (None, None)
+check("swyftx fill derives price from what changed hands, never from rate",
+      _check_swyftx_fill_ignores_rate)
 
 
 def _check_momentum_ignores_foreign_holdings():

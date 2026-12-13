@@ -100,39 +100,14 @@ def broker_state():
         equity -= sum(foreign.values())
         print("[momentum] not mine, leaving alone: " + ", ".join(
             f"{s} (${v:,.2f})" for s, v in sorted(foreign.items())))
-
-    # The crypto trend book shares this Alpaca account, and it is in CASH most of
-    # the time by design — it only holds while price is above its 100-day
-    # average. Cash is indistinguishable from unallocated capital, so without a
-    # reserve momentum would absorb the whole sleeve into equities and there
-    # would be nothing left to buy with when the trend signal finally fired.
-    # Reserving it is what makes "two strategies, one account" actually work.
-    reserve = _reserve_usd()
-    if reserve > 0:
-        equity = max(0.0, equity - reserve)
-        print(f"[momentum] holding ${reserve:,.2f} back for the crypto book")
-    if foreign or reserve:
         print(f"[momentum] sizing against ${equity:,.2f}")
+    # This account is momentum's alone. The crypto book briefly shared it behind
+    # a fixed cash reserve, and that design was wrong: a fixed figure cannot
+    # track money that grows and shrinks, and once crypto was held its value was
+    # subtracted twice (as a foreign position AND as the reserve). Crypto now
+    # lives in its own Swyftx account, so all the cash here is momentum's. The
+    # foreign filter above stays as a guard against anything else turning up.
     return equity, held
-
-
-def _reserve_usd() -> float:
-    """Cash BTCTREND_RESERVE_USD keeps out of momentum's reach. 0 when unset.
-
-    Pure and tiny so the smoke test can pin it: a parse slip here either starves
-    momentum or quietly removes the crypto book's funding, and both are silent.
-    """
-    raw = os.environ.get("BTCTREND_RESERVE_USD", "").strip()
-    if not raw:
-        return 0.0
-    try:
-        return max(0.0, float(raw))
-    except ValueError:
-        # Reserve nothing rather than guess: over-reserving starves the book
-        # that is actually live, and this value is only ever set by hand.
-        print(f"[momentum] BTCTREND_RESERVE_USD={raw!r} is not a number "
-              f"— reserving nothing")
-        return 0.0
 
 
 def main() -> int:

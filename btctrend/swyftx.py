@@ -190,45 +190,53 @@ def client() -> SwyftxClient | None:
 
 
 def probe(cli: SwyftxClient) -> None:
-    """Print what the account's own history says the orderType codes mean.
+    """Confirm the orderType codes, and how a filled order reports its price,
+    from orders Tim has actually placed. READ-ONLY - it places nothing.
 
-    Read-only. This is how the undocumented enum gets confirmed: place one small
-    buy and one small sell in DEMO through the UI or this client, then read the
-    codes back off them.
+    Reads LIVE and DEMO history both, because the test order may have been made
+    in either; the same API key is tried against each.
+
+    Prints every field of the most recent order as well as the code, because the
+    docs are just as silent on whether `rate` is AUD-per-BTC or BTC-per-AUD, and
+    that decides whether the ledger records a $70,000 bitcoin or a $0.0000143 one.
     """
-    print("\n[swyftx] order-type probe — current mapping hypothesis:")
+    print("\n[swyftx] order-type probe - current mapping hypothesis:")
     for side, value in ORDER_TYPES.items():
         print(f"    {side:4s} -> {value!r}")
-    try:
-        rows = cli.orders(limit=25)
-    except SwyftxError as e:
-        print(f"[swyftx] could not read order history ({e}).")
-        print("         Needs the app.orders.read scope on the key.")
-        return
-    if not rows:
-        print("[swyftx] no past orders to learn from. Place one small buy and one")
-        print("         small sell in DEMO, then run this again.")
-        return
-    print(f"\n[swyftx] {len(rows)} past order(s):")
-    for r in rows[:25]:
-        if not isinstance(r, dict):
+
+    for label, base in (("LIVE", LIVE_BASE), ("DEMO", DEMO_BASE)):
+        c = SwyftxClient(cli.api_key, base, cli.primary)
+        print(f"\n[swyftx] --- {label} history ({base}) ---")
+        try:
+            rows = [r for r in c.orders(limit=25) if isinstance(r, dict)]
+        except SwyftxError as e:
+            print(f"    could not read ({e})")
+            print("    (needs the app.orders.read scope on the key)")
             continue
-        print(f"    order_type={r.get('order_type', r.get('orderType'))!r:>14}  "
-              f"secondary={r.get('secondary_asset', '?')!s:>6}  "
-              f"qty={r.get('quantity', '?')!s:>14}  "
-              f"status={r.get('status', '?')}")
-    print("\n  Match the codes above against what you know each order was, then set")
-    print("  SWYFTX_ORDERTYPE_MARKET_BUY / _MARKET_SELL if the defaults are wrong.")
+        if not rows:
+            print("    no orders here")
+            continue
+        for r in rows:
+            print(f"    order_type={r.get('order_type', r.get('orderType'))!r:>14}  "
+                  f"asset={r.get('secondary_asset', '?')!s:>6}  "
+                  f"amount={r.get('amount', '?')!s:>14}  "
+                  f"rate={r.get('rate', '?')!s:>14}  status={r.get('status', '?')}")
+        print("\n    every field of the most recent order:")
+        for k, v in sorted(rows[0].items()):
+            print(f"      {k:22s} {v!r}")
+
+    print("\n  Match each code above to what you know that order was (a buy or a")
+    print("  sell, at market). If they differ from the hypothesis, set")
+    print("  SWYFTX_ORDERTYPE_MARKET_BUY / _MARKET_SELL as repo variables.")
 
 
 class SwyftxBroker:
     """Swyftx wearing the same shape as AlpacaCryptoBroker, so btctrend/execute.py
     does not care which venue it is talking to.
 
-    Kept as the ALTERNATIVE, not the default. Its advantage is real — a separate
-    account is separation you cannot accidentally undo in code — but it is paid
-    for with an unverified orderType enum and a currency mismatch against the
-    tested signal. Choose it with BTCTREND_BROKER=swyftx.
+    THE DEFAULT VENUE (since 2026-12-13). A separate account is separation
+    nobody can get wrong; the price is an orderType enum confirmed by probe()
+    rather than by documentation.
     """
     name = "swyftx"
 
@@ -253,22 +261,43 @@ class SwyftxBroker:
     def buy_notional(self, asset: str, usd: float) -> dict:
         # `usd` is really "one slot of the primary currency", which for a Swyftx
         # account is AUD. Named for the interface, not the denomination.
+        self._last_spend = usd        # fill() derives the price from this
         return self.cli.market_order("buy", asset, usd, self.primary)
 
     def sell_qty(self, asset: str, qty: float) -> dict:
         return self.cli.market_order("sell", asset, qty, asset)
 
     def fill(self, res: dict) -> tuple[float | None, float | None]:
+        """(coins, AUD price per coin), or (None, None) if it cannot be told.
+
+        Deliberately does NOT use `rate`: the docs do not say which way round it
+        is quoted, and a guess the wrong way records a bitcoin at $0.00001. Price
+        is derived from what actually changed hands instead - AUD spent over
+        coins received for a buy, `total` over coins for a sell if Swyftx
+        reports it. A miss costs the ledger row, never the trade.
+        """
         order = res.get("order") if isinstance(res, dict) else None
         if not isinstance(order, dict):
             return None, None
         try:
-            amount = float(order.get("amount") or 0)
-            rate = float(order.get("rate") or 0)
+            coins = float(order.get("amount") or 0)
         except (TypeError, ValueError):
             return None, None
-        return (amount, rate) if amount > 0 and rate > 0 else (None, None)
-
+        if coins <= 0:
+            return None, None
+        spent = getattr(self, "_last_spend", None)
+        if spent:
+            self._last_spend = None
+            return coins, spent / coins
+        try:
+            total = float(order.get("total") or 0)
+        except (TypeError, ValueError):
+            total = 0.0
+        # A sell's total should be AUD received; only trust it if it lands in
+        # AUD territory (more than a dollar a coin).
+        if total > 0 and total / coins > 1:
+            return coins, total / coins
+        return coins, None
 
 def broker() -> SwyftxBroker | None:
     cli = client()
